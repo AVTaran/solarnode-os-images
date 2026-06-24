@@ -180,6 +180,11 @@ if ! command -v sfdisk >/dev/null; then
 	exit 1
 fi
 
+if ! command -v mkfs.vfat >/dev/null; then
+	echo 'Error: mkfs.vfat is not available. Perhaps `apt install dosfstools`?'
+	exit 1
+fi
+
 IMG="$1"
 if [ -z "$IMG" ]; then
 	echo 'Must specify source image as argument.'

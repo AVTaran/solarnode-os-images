@@ -547,6 +547,67 @@ setup_zone () {
 	fi
 }
 
+UDEVADM_REAL=""
+
+# In a systemd-nspawn container udev is not running, so udevadm control calls fail and
+# cause package prerm scripts (e.g. rpi-keyboard-config) to exit non-zero during upgrade.
+# Temporarily replace udevadm with a no-op for the duration of the software phase.
+setup_udevadm_stub () {
+	local path
+	for path in /usr/sbin/udevadm /sbin/udevadm /bin/udevadm; do
+		if [ -x "$path" ]; then
+			UDEVADM_REAL="$path"
+			break
+		fi
+	done
+	if [ -n "$UDEVADM_REAL" ] && [ -z "$DRY_RUN" ]; then
+		echo -n "Stubbing udevadm for container build... "
+		mv "$UDEVADM_REAL" "${UDEVADM_REAL}.sn-bak"
+		printf '#!/bin/sh\nexit 0\n' > "$UDEVADM_REAL"
+		chmod +x "$UDEVADM_REAL"
+		echo "OK"
+	fi
+}
+
+restore_udevadm () {
+	if [ -n "$UDEVADM_REAL" ] && [ -z "$DRY_RUN" ] && [ -f "${UDEVADM_REAL}.sn-bak" ]; then
+		echo -n "Restoring udevadm... "
+		mv "${UDEVADM_REAL}.sn-bak" "$UDEVADM_REAL"
+		echo "OK"
+	fi
+}
+
+SYSTEMCTL_REAL=""
+
+# In a systemd-nspawn container without --boot, systemd is not PID 1 and the D-Bus system
+# bus is not running, so direct systemctl calls (e.g. from wireless-regdb postinst) fail
+# with "System has not been booted with systemd". Temporarily replace systemctl with a no-op.
+# Packages using deb-systemd-helper (the correct Debian way) are unaffected.
+setup_systemctl_stub () {
+	local path
+	for path in /usr/bin/systemctl /bin/systemctl; do
+		if [ -x "$path" ]; then
+			SYSTEMCTL_REAL="$path"
+			break
+		fi
+	done
+	if [ -n "$SYSTEMCTL_REAL" ] && [ -z "$DRY_RUN" ]; then
+		echo -n "Stubbing systemctl for container build... "
+		mv "$SYSTEMCTL_REAL" "${SYSTEMCTL_REAL}.sn-bak"
+		printf '#!/bin/sh\nexit 0\n' > "$SYSTEMCTL_REAL"
+		chmod +x "$SYSTEMCTL_REAL"
+		echo "OK"
+	fi
+}
+
+restore_systemctl () {
+	if [ -n "$SYSTEMCTL_REAL" ] && [ -z "$DRY_RUN" ] && [ -f "${SYSTEMCTL_REAL}.sn-bak" ]; then
+		echo -n "Restoring systemctl... "
+		mv "${SYSTEMCTL_REAL}.sn-bak" "$SYSTEMCTL_REAL"
+		echo "OK"
+	fi
+}
+
 setup_software_early () {
 	# delete all packages in delete-early manifest
 	if [ -n "$PKG_DEL_EARLY" -a -e "$INPUT_DIR/$PKG_DEL_EARLY" ]; then
@@ -583,6 +644,9 @@ setup_software_early () {
 
 upgrade_software () {
 	if [ -n "$UPGRADE_PKGS" ]; then
+		if [ -z "$DRY_RUN" ]; then
+			apt-get clean
+		fi
 		pkg_upgrade $UPGRADE_PKGS
 		if [ -z "$DRY_RUN" ]; then
 			apt-get clean
@@ -661,8 +725,8 @@ setup_software () {
 
 		echo -n "Determining packages to remove using ${keep_files}... "
 		
-		# generate list of all installed packages
-		dpkg-query --showformat='${Package}\n' --show >/tmp/pkgs.txt
+		# generate list of all installed packages (sorted — required by comm below)
+		dpkg-query --showformat='${Package}\n' --show |sort >/tmp/pkgs.txt
 		
 		# preserve some special packages
 		grep '^linux-' /tmp/pkgs.txt >/tmp/pkgs.special
@@ -866,7 +930,7 @@ setup_ssh () {
 		if [ -n "$DRY_RUN" ]; then
 			echo 'DRY RUN'
 		else
-			systemctl enable ssh >/dev/null && echo 'OK' || echo 'ERROR'
+			systemctl enable ssh >/dev/null 2>&1 && echo 'OK' || echo 'ERROR'
 		fi
 	fi
 }
@@ -925,6 +989,8 @@ setup_user
 setup_systemd
 setup_zone
 setup_apt
+setup_udevadm_stub
+setup_systemctl_stub
 if [ -z "$SKIP_SOFTWARE" ]; then
 	setup_software
 	tmprestore_resolvconf
@@ -946,6 +1012,8 @@ fi
 if [ -n "$DELETE_OLD_KERNELS" ]; then
 	delete_old_kernels
 fi
+restore_udevadm
+restore_systemctl
 setup_ssh
 extra_script "$EXTRA_SCRIPT_LATE"
 restore_resolvconf
